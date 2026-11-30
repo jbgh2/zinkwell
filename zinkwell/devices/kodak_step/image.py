@@ -1,8 +1,8 @@
 """Kodak Step image preparation.
 
 Converts images to the format required by Kodak Step printers:
-- Kodak Step uses 2x3" Zink paper (same as Canon Ivy 2)
-- Final dimensions: 640x1616 pixels
+- Kodak Step uses 2x3" Zink paper
+- Final dimensions: 640x960 pixels, the size seen to fill the sheet on a Kodak Step
 - JPEG compression
 """
 
@@ -18,7 +18,7 @@ PRINT_START_HEIGHT = 1920
 
 # Final print dimensions
 PRINT_FINAL_WIDTH = 640
-PRINT_FINAL_HEIGHT = 1616
+PRINT_FINAL_HEIGHT = 960
 
 
 def prepare_image(

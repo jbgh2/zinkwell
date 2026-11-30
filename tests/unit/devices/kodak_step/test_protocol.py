@@ -188,13 +188,30 @@ class TestGetAccessoryInfoTask:
         data[12] = 75  # Battery level
 
         response = parse_response(bytes(data))
-        battery, is_charging = task.process_response(response)
+        battery, error_code = task.process_response(response)
 
         assert battery == 75
+        assert error_code == ERR_SUCCESS
+
+    def test_process_response_returns_error_code(self):
+        task = GetAccessoryInfoTask()
+
+        data = bytearray(PACKET_SIZE)
+        data[0:4] = HEADER
+        data[8] = ERR_NO_PAPER
+        data[12] = 75
+
+        response = parse_response(bytes(data))
+        battery, error_code = task.process_response(response)
+
+        assert error_code == ERR_NO_PAPER
+
+    def test_reply_must_be_accessory_info(self):
+        assert GetAccessoryInfoTask.response_command == CMD_GET_ACCESSORY_INFO
 
 
 class TestGetBatteryLevelTask:
-    """Tests for GetBatteryLevelTask (charging status)."""
+    """Tests for GetBatteryLevelTask."""
 
     def test_command(self):
         task = GetBatteryLevelTask()
@@ -207,29 +224,18 @@ class TestGetBatteryLevelTask:
         assert len(msg) == PACKET_SIZE
         assert msg[6] == CMD_GET_BATTERY_LEVEL
 
-    def test_process_response_charging(self):
+    def test_process_response_returns_byte_8(self):
+        """Byte 8 comes back as received: it is not a reliable charging flag."""
         task = GetBatteryLevelTask()
 
+        # The reply a Kodak Step gave while unplugged
         data = bytearray(PACKET_SIZE)
         data[0:4] = HEADER
-        data[8] = 1  # Charging
+        data[4:9] = bytes([0x01, 0x11, 0x04, 0x00, 0x01])
 
         response = parse_response(bytes(data))
-        is_charging = task.process_response(response)
 
-        assert is_charging is True
-
-    def test_process_response_not_charging(self):
-        task = GetBatteryLevelTask()
-
-        data = bytearray(PACKET_SIZE)
-        data[0:4] = HEADER
-        data[8] = 0  # Not charging
-
-        response = parse_response(bytes(data))
-        is_charging = task.process_response(response)
-
-        assert is_charging is False
+        assert task.process_response(response) == 1
 
 
 class TestGetPageTypeTask:

@@ -14,6 +14,15 @@ class TestGetPrinter:
         printer = get_printer("canon_ivy2", "AA:BB:CC:DD:EE:FF")
         assert isinstance(printer, CanonIvy2Printer)
 
+    def test_uses_each_printer_types_default_channel(self):
+        """Without a port, each printer type keeps its own RFCOMM channel."""
+        assert get_printer("canon_ivy2", "AA:BB:CC:DD:EE:FF")._port == 1
+        assert get_printer("kodak_step", "AA:BB:CC:DD:EE:FF")._port == 2
+
+    def test_explicit_port_is_passed_through(self):
+        """A port given by the caller wins over the default."""
+        assert get_printer("kodak_step", "AA:BB:CC:DD:EE:FF", port=5)._port == 5
+
     def test_unknown_device_raises_with_helpful_message(self):
         """get_printer should raise ValueError with available options."""
         with pytest.raises(ValueError) as exc_info:
