@@ -1,12 +1,14 @@
 """Integration tests for Kodak Step printer.
 
-Tests the full flow of printer operations using MockTransport
-to simulate printer responses.
+Tests the full flow of printer operations. MockTransport simulates single
+responses; RecordedKodakStep answers the way a real Kodak Step did.
 """
+
+import time
 
 import pytest
 
-from tests.mocks import MockTransport
+from tests.mocks import MockTransport, RecordedKodakStep
 from zinkwell.devices.kodak_step import KodakStepPrinter
 from zinkwell.devices.kodak_step.protocol import (
     PACKET_SIZE,
@@ -15,7 +17,6 @@ from zinkwell.devices.kodak_step.protocol import (
     CMD_GET_BATTERY_LEVEL,
     CMD_GET_PAGE_TYPE,
     CMD_GET_AUTO_POWER_OFF,
-    CMD_GET_PRINT_COUNT,
     CMD_PRINT_READY,
     FLAG_STANDARD_DEVICE,
     FLAG_SLIM_DEVICE,
@@ -27,52 +28,17 @@ from zinkwell.exceptions import (
     LowBatteryError,
     CoverOpenError,
     NoPaperError,
+    PrintError,
 )
 
 
-def build_response(error_code: int = ERR_SUCCESS, battery: int = 80) -> bytes:
-    """Build a 34-byte response message."""
-    data = bytearray(PACKET_SIZE)
-    data[0:4] = HEADER
-    data[8] = error_code
-    data[12] = battery  # Battery level for GET_ACCESSORY_INFO
-    return bytes(data)
-
-
-def build_accessory_info_response(battery: int = 80) -> bytes:
-    """Build an accessory info response with battery level."""
+def build_accessory_info_response(battery: int = 80, error_code: int = ERR_SUCCESS) -> bytes:
+    """Build an accessory info response with battery level and error code."""
     data = bytearray(PACKET_SIZE)
     data[0:4] = HEADER
     data[6] = CMD_GET_ACCESSORY_INFO
-    data[8] = ERR_SUCCESS
+    data[8] = error_code
     data[12] = battery
-    return bytes(data)
-
-
-def build_battery_level_response(is_charging: bool = False) -> bytes:
-    """Build a battery level (charging status) response."""
-    data = bytearray(PACKET_SIZE)
-    data[0:4] = HEADER
-    data[6] = CMD_GET_BATTERY_LEVEL
-    data[8] = 1 if is_charging else 0
-    return bytes(data)
-
-
-def build_page_type_response(error_code: int = ERR_SUCCESS) -> bytes:
-    """Build a page type response."""
-    data = bytearray(PACKET_SIZE)
-    data[0:4] = HEADER
-    data[6] = CMD_GET_PAGE_TYPE
-    data[8] = error_code
-    return bytes(data)
-
-
-def build_print_ready_response(error_code: int = ERR_SUCCESS) -> bytes:
-    """Build a print ready response."""
-    data = bytearray(PACKET_SIZE)
-    data[0:4] = HEADER
-    data[6] = CMD_PRINT_READY
-    data[8] = error_code
     return bytes(data)
 
 
@@ -85,17 +51,6 @@ def build_auto_power_off_response(minutes: int = 5) -> bytes:
     return bytes(data)
 
 
-def build_print_count_response(count: int = 100) -> bytes:
-    """Build a print count response."""
-    data = bytearray(PACKET_SIZE)
-    data[0:4] = HEADER
-    data[6] = CMD_PRINT_READY
-    data[7] = 0x01  # Flag for print count
-    data[8] = (count >> 8) & 0xFF
-    data[9] = count & 0xFF
-    return bytes(data)
-
-
 def get_accessory_info_prefix(is_slim: bool = False) -> bytes:
     """Get the 8-byte prefix for GET_ACCESSORY_INFO command."""
     prefix = bytearray(8)
@@ -103,28 +58,6 @@ def get_accessory_info_prefix(is_slim: bool = False) -> bytes:
     prefix[4] = 0x00
     prefix[5] = FLAG_SLIM_DEVICE if is_slim else FLAG_STANDARD_DEVICE
     prefix[6] = CMD_GET_ACCESSORY_INFO
-    prefix[7] = 0x00
-    return bytes(prefix)
-
-
-def get_battery_level_prefix() -> bytes:
-    """Get the 8-byte prefix for GET_BATTERY_LEVEL command."""
-    prefix = bytearray(8)
-    prefix[0:4] = HEADER
-    prefix[4] = 0x00
-    prefix[5] = 0x00
-    prefix[6] = CMD_GET_BATTERY_LEVEL
-    prefix[7] = 0x00
-    return bytes(prefix)
-
-
-def get_page_type_prefix() -> bytes:
-    """Get the 8-byte prefix for GET_PAGE_TYPE command."""
-    prefix = bytearray(8)
-    prefix[0:4] = HEADER
-    prefix[4] = 0x00
-    prefix[5] = 0x00
-    prefix[6] = CMD_GET_PAGE_TYPE
     prefix[7] = 0x00
     return bytes(prefix)
 
@@ -140,15 +73,19 @@ def get_auto_power_off_prefix() -> bytes:
     return bytes(prefix)
 
 
-def get_print_count_prefix() -> bytes:
-    """Get the 8-byte prefix for GET_PRINT_COUNT command."""
-    prefix = bytearray(8)
-    prefix[0:4] = HEADER
-    prefix[4] = 0x00
-    prefix[5] = 0x00
-    prefix[6] = CMD_PRINT_READY
-    prefix[7] = 0x01  # Flag that distinguishes from PRINT_READY
-    return bytes(prefix)
+@pytest.fixture
+def image_path(tmp_path):
+    """A small image file to print."""
+    from PIL import Image
+
+    path = tmp_path / "test.jpg"
+    Image.new("RGB", (100, 100), "red").save(path)
+    return str(path)
+
+
+def commands_sent(transport) -> list:
+    """(byte 6, byte 7) of every command packet the client sent."""
+    return [(cmd[6], cmd[7]) for cmd in transport.sent_commands]
 
 
 class TestKodakStepConnection:
@@ -203,8 +140,6 @@ class TestKodakStepStatus:
         """get_status should return battery level."""
         mock = MockTransport(responses={
             get_accessory_info_prefix(): build_accessory_info_response(battery=65),
-            get_battery_level_prefix(): build_battery_level_response(is_charging=False),
-            get_page_type_prefix(): build_page_type_response(ERR_SUCCESS),
         })
 
         printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=mock)
@@ -217,29 +152,12 @@ class TestKodakStepStatus:
         assert status.is_ready
         printer.disconnect()
 
-    def test_get_status_charging(self):
-        """get_status should detect charging status."""
-        mock = MockTransport(responses={
-            get_accessory_info_prefix(): build_accessory_info_response(battery=50),
-            get_battery_level_prefix(): build_battery_level_response(is_charging=True),
-            get_page_type_prefix(): build_page_type_response(ERR_SUCCESS),
-        })
-
-        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=mock)
-        printer.connect()
-        mock.clear()
-
-        status = printer.get_status()
-
-        assert status.is_charging is True
-        printer.disconnect()
-
     def test_get_status_cover_open(self):
         """get_status should detect cover open."""
         mock = MockTransport(responses={
-            get_accessory_info_prefix(): build_accessory_info_response(battery=80),
-            get_battery_level_prefix(): build_battery_level_response(),
-            get_page_type_prefix(): build_page_type_response(ERR_COVER_OPEN),
+            get_accessory_info_prefix(): build_accessory_info_response(
+                battery=80, error_code=ERR_COVER_OPEN
+            ),
         })
 
         printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=mock)
@@ -256,9 +174,9 @@ class TestKodakStepStatus:
     def test_get_status_no_paper(self):
         """get_status should detect no paper."""
         mock = MockTransport(responses={
-            get_accessory_info_prefix(): build_accessory_info_response(battery=80),
-            get_battery_level_prefix(): build_battery_level_response(),
-            get_page_type_prefix(): build_page_type_response(ERR_NO_PAPER),
+            get_accessory_info_prefix(): build_accessory_info_response(
+                battery=80, error_code=ERR_NO_PAPER
+            ),
         })
 
         printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=mock)
@@ -271,71 +189,171 @@ class TestKodakStepStatus:
         assert status.error == "No paper"
         printer.disconnect()
 
+    def test_get_status_asks_only_for_accessory_info(self):
+        """get_status should not send the battery level or page type queries."""
+        transport = RecordedKodakStep()
+
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
+        printer.connect()
+        printer.get_status()
+
+        sent = [command for command, _ in commands_sent(transport)]
+        assert CMD_GET_BATTERY_LEVEL not in sent
+        assert CMD_GET_PAGE_TYPE not in sent
+        printer.disconnect()
+
 
 class TestKodakStepPrintChecks:
     """Tests for pre-print validation."""
 
-    def test_print_rejects_cover_open(self, tmp_path):
+    def test_print_rejects_cover_open(self, image_path):
         """Print should raise CoverOpenError if cover is open."""
-        mock = MockTransport(responses={
-            get_accessory_info_prefix(): build_accessory_info_response(battery=80),
-            get_battery_level_prefix(): build_battery_level_response(),
-            get_page_type_prefix(): build_page_type_response(ERR_COVER_OPEN),
-        })
+        transport = RecordedKodakStep(accessory_error=ERR_COVER_OPEN)
 
-        from PIL import Image
-        img_path = tmp_path / "test.jpg"
-        img = Image.new("RGB", (100, 100), "red")
-        img.save(img_path)
-
-        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=mock)
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
         printer.connect()
 
         with pytest.raises(CoverOpenError):
-            printer.print(str(img_path))
+            printer.print(image_path)
 
         printer.disconnect()
 
-    def test_print_rejects_no_paper(self, tmp_path):
+    def test_print_rejects_no_paper(self, image_path):
         """Print should raise NoPaperError if no paper."""
-        mock = MockTransport(responses={
-            get_accessory_info_prefix(): build_accessory_info_response(battery=80),
-            get_battery_level_prefix(): build_battery_level_response(),
-            get_page_type_prefix(): build_page_type_response(ERR_NO_PAPER),
-        })
+        transport = RecordedKodakStep(accessory_error=ERR_NO_PAPER)
 
-        from PIL import Image
-        img_path = tmp_path / "test.jpg"
-        img = Image.new("RGB", (100, 100), "red")
-        img.save(img_path)
-
-        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=mock)
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
         printer.connect()
 
         with pytest.raises(NoPaperError):
-            printer.print(str(img_path))
+            printer.print(image_path)
 
         printer.disconnect()
 
-    def test_print_rejects_low_battery(self, tmp_path):
+    def test_print_rejects_low_battery(self, image_path):
         """Print should raise LowBatteryError if battery below 30%."""
-        mock = MockTransport(responses={
-            get_accessory_info_prefix(): build_accessory_info_response(battery=20),
-            get_battery_level_prefix(): build_battery_level_response(),
-            get_page_type_prefix(): build_page_type_response(ERR_SUCCESS),
-        })
+        transport = RecordedKodakStep(battery=20)
 
-        from PIL import Image
-        img_path = tmp_path / "test.jpg"
-        img = Image.new("RGB", (100, 100), "red")
-        img.save(img_path)
-
-        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=mock)
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
         printer.connect()
 
         with pytest.raises(LowBatteryError):
-            printer.print(str(img_path))
+            printer.print(image_path)
 
+        assert transport.image_bytes == 0
+        printer.disconnect()
+
+    def test_print_raises_when_print_ready_is_refused(self, image_path):
+        """An error in the PRINT_READY reply should stop the print before any image data."""
+        transport = RecordedKodakStep(print_ready_error=ERR_NO_PAPER)
+
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
+        printer.connect()
+
+        with pytest.raises(NoPaperError):
+            printer.print(image_path)
+
+        assert transport.image_bytes == 0
+        printer.disconnect()
+
+    def test_print_raises_print_error_for_other_refusals(self, image_path):
+        """Any other PRINT_READY error should raise PrintError."""
+        transport = RecordedKodakStep(print_ready_error=0x09)
+
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
+        printer.connect()
+
+        with pytest.raises(PrintError, match="Printer busy"):
+            printer.print(image_path)
+
+        printer.disconnect()
+
+
+class TestKodakStepRealPrinterReplies:
+    """The client against the replies a real Kodak Step gave."""
+
+    def test_connects_on_channel_2_by_default(self):
+        """The printer's Serial Port service is on RFCOMM channel 2."""
+        transport = RecordedKodakStep()
+
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
+        printer.connect()
+
+        assert transport.port == 2
+        printer.disconnect()
+
+    def test_status_is_ready_with_charging_unknown(self):
+        """A loaded, unplugged printer is ready; charging cannot be read."""
+        transport = RecordedKodakStep(battery=56)
+
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
+        printer.connect()
+
+        status = printer.get_status()
+
+        assert status.is_ready
+        assert status.error is None
+        assert status.battery_level == 56
+        assert status.is_charging is None
+        printer.disconnect()
+
+    def test_print_sends_the_whole_image(self, image_path):
+        """print() should return only after every image byte has been sent."""
+        transport = RecordedKodakStep()
+
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
+        printer.connect()
+        printer.print(image_path)
+        printer.disconnect()
+
+        print_ready = [cmd for cmd in transport.sent_commands if (cmd[6], cmd[7]) == (CMD_PRINT_READY, 0)]
+        assert len(print_ready) == 1
+        announced = int.from_bytes(print_ready[0][8:11], "big")
+        assert announced > 0
+        assert transport.image_bytes == announced
+
+    def test_print_sends_only_handshake_and_print_ready(self, image_path):
+        """The sequence that printed: accessory info, then PRINT_READY, then the image."""
+        transport = RecordedKodakStep()
+
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
+        printer.connect()
+        printer.print(image_path)
+        printer.disconnect()
+
+        assert commands_sent(transport) == [
+            (CMD_GET_ACCESSORY_INFO, 0),  # connect
+            (CMD_GET_ACCESSORY_INFO, 0),  # readiness check
+            (CMD_PRINT_READY, 0),
+        ]
+
+    def test_status_after_print_ignores_the_printers_own_packets(self, image_path):
+        """The packets the printer sends after an image must not be read as replies."""
+        transport = RecordedKodakStep(battery=56)
+
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
+        printer.connect()
+        printer.print(image_path)
+
+        status = printer.get_status()
+
+        assert status.battery_level == 56
+        assert status.is_ready
+        printer.disconnect()
+
+    def test_late_packet_is_not_read_as_accessory_info(self, image_path):
+        """A packet that arrives after print() gave up waiting is skipped by type."""
+        transport = RecordedKodakStep(battery=56, after_image_delays=(0.05, 1.5))
+
+        printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=transport)
+        printer.after_image_wait = 0.2
+        printer.connect()
+        printer.print(image_path)
+
+        time.sleep(1.6)  # the last packet is now waiting, unread
+        status = printer.get_status()
+
+        assert status.battery_level == 56
         printer.disconnect()
 
 
@@ -343,11 +361,10 @@ class TestKodakStepSettings:
     """Tests for settings flow."""
 
     def test_get_settings_returns_values(self):
-        """get_settings should return auto power off and print count."""
+        """get_settings should return auto power off; print count is unknown."""
         mock = MockTransport(responses={
             get_accessory_info_prefix(): build_accessory_info_response(),
             get_auto_power_off_prefix(): build_auto_power_off_response(minutes=10),
-            get_print_count_prefix(): build_print_count_response(count=250),
         })
 
         printer = KodakStepPrinter("AA:BB:CC:DD:EE:FF", transport=mock)
@@ -357,7 +374,8 @@ class TestKodakStepSettings:
         settings = printer.get_settings()
 
         assert settings["auto_power_off"] == 10
-        assert settings["print_count"] == 250
+        assert settings["print_count"] is None
+        assert len(mock.sent_commands) == 1
         printer.disconnect()
 
 

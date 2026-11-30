@@ -10,7 +10,7 @@ from .models import PrinterInfo
 def get_printer(
     device_type: str,
     address: str,
-    port: int = 1,
+    port: Optional[int] = None,
     transport: Optional[str] = None,
 ) -> Printer:
     """Create a printer instance.
@@ -18,7 +18,7 @@ def get_printer(
     Args:
         device_type: Printer type identifier (e.g., "canon_ivy2", "kodak_snap").
         address: Bluetooth MAC address (e.g., "AA:BB:CC:DD:EE:FF").
-        port: RFCOMM port (default 1).
+        port: RFCOMM channel, or None for the printer type's own default.
         transport: Force specific transport ("native", "pybluez"), or None for auto.
 
     Returns:
@@ -44,6 +44,8 @@ def get_printer(
         )
 
     printer_class = DEVICE_REGISTRY[device_type]
+    if port is None:
+        return printer_class(address=address, transport=transport)
     return printer_class(address=address, port=port, transport=transport)
 
 

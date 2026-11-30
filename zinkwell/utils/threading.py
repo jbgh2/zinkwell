@@ -97,6 +97,22 @@ class ThreadedClient(threading.Thread):
         except RuntimeError:
             pass  # Thread not started or already joined
 
+    def wait_until_sent(self, timeout: float) -> bool:
+        """Wait until every queued outbound message has been sent.
+
+        Args:
+            timeout: Max seconds to wait.
+
+        Returns:
+            True once the queue is sent, False on timeout or a lost connection.
+        """
+        deadline = time.time() + timeout
+        while self.outbound_q.unfinished_tasks:
+            if not self.alive.is_set() or time.time() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
+
     def run(self) -> None:
         """Background I/O loop."""
         try:
@@ -109,7 +125,10 @@ class ThreadedClient(threading.Thread):
                 self.transport.set_blocking(True)
                 try:
                     message = self.outbound_q.get(timeout=0.1)
-                    self.transport.send(message)
+                    try:
+                        self.transport.send(message)
+                    finally:
+                        self.outbound_q.task_done()
                     self._reset_disconnect_timer()
                     time.sleep(0.02)  # Small delay between sends
                 except queue.Empty:

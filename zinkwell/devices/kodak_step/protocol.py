@@ -18,6 +18,9 @@ CHUNK_SIZE = 4096
 INTER_CHUNK_DELAY_MS = 20
 MIN_BATTERY_LEVEL = 30
 
+# RFCOMM channel of the Serial Port service on a Kodak Step (channel 1 is another service)
+DEFAULT_RFCOMM_CHANNEL = 2
+
 # Header bytes
 HEADER = bytes([0x1B, 0x2A, 0x43, 0x41])  # ESC * C A
 
@@ -45,6 +48,10 @@ ERR_COOLING = 0x07
 ERR_MISFEED = 0x08
 ERR_BUSY = 0x09
 ERR_NOT_CONNECTED = 0xFE
+
+# (byte 6, byte 7) of the last packet a Kodak Step sends once it has the whole image.
+# It follows a (0x02, 0x01) packet and arrives about 3 s after the final chunk.
+AFTER_IMAGE_LAST_PACKET = (0x00, 0x02)
 
 ERROR_MESSAGES = {
     ERR_SUCCESS: None,
@@ -156,6 +163,10 @@ class BaseTask:
 
     command: int = 0
 
+    # Byte 6 the reply must carry, or None to accept the next packet. Set it only
+    # where the reply type has been seen on a real printer.
+    response_command: Optional[int] = None
+
     def get_message(self) -> bytes:
         """Build the command message."""
         raise NotImplementedError
@@ -172,6 +183,7 @@ class GetAccessoryInfoTask(BaseTask):
     """
 
     command = CMD_GET_ACCESSORY_INFO
+    response_command = CMD_GET_ACCESSORY_INFO
 
     def __init__(self, is_slim: bool = False):
         """Initialize task.
@@ -186,24 +198,24 @@ class GetAccessoryInfoTask(BaseTask):
         packet = build_packet(CMD_GET_ACCESSORY_INFO, flags2=flags2)
         return bytes(packet)
 
-    def process_response(self, response: ParsedResponse) -> Tuple[int, bool]:
+    def process_response(self, response: ParsedResponse) -> Tuple[int, int]:
         """Parse accessory info response.
 
         Returns:
-            Tuple of (battery_level, is_charging).
-            Battery level is in byte 12 (index 3 of payload after byte 9).
+            Tuple of (battery_level, error_code).
+            Battery level is in byte 12, the error code in byte 8 (0 = no error).
         """
-        # Battery level is at byte 12 of full response (payload index 3)
         battery_level = response.raw_data[12] if len(response.raw_data) > 12 else 0
-        # Charging status might be elsewhere - for now return False
-        return battery_level, False
+        return battery_level, response.error_code
 
 
 class GetBatteryLevelTask(BaseTask):
-    """Query charging status.
+    """Send GET_BATTERY_LEVEL.
 
-    Note: This returns charging status (1=charging), not battery percentage.
-    Battery percentage comes from GET_ACCESSORY_INFO response.
+    The reply is a type 0x04 packet. It does not carry the battery percentage
+    (that is byte 12 of the GET_ACCESSORY_INFO reply), and byte 8 is not a reliable
+    charging flag: a Kodak Step answered 1 while unplugged. KodakStepPrinter does
+    not use this task.
     """
 
     command = CMD_GET_BATTERY_LEVEL
@@ -212,18 +224,22 @@ class GetBatteryLevelTask(BaseTask):
         packet = build_packet(CMD_GET_BATTERY_LEVEL)
         return bytes(packet)
 
-    def process_response(self, response: ParsedResponse) -> bool:
+    def process_response(self, response: ParsedResponse) -> int:
         """Parse battery level response.
 
         Returns:
-            True if charging, False otherwise.
+            Byte 8 of the reply as received. Its meaning is unconfirmed.
         """
-        # Byte 8 contains charging status: 1 = charging, 0 = not charging
-        return response.error_code == 1
+        return response.error_code
 
 
 class GetPageTypeTask(BaseTask):
-    """Query paper status."""
+    """Send GET_PAGE_TYPE.
+
+    A Kodak Step answers with the same type 0x04 packet as GET_BATTERY_LEVEL, with
+    1 in byte 8 while loaded and ready to print. Byte 8 is therefore not an error
+    code here. KodakStepPrinter does not use this task.
+    """
 
     command = CMD_GET_PAGE_TYPE
 
@@ -235,13 +251,17 @@ class GetPageTypeTask(BaseTask):
         """Parse page type response.
 
         Returns:
-            Error code (0 = paper OK).
+            Byte 8 of the reply as received. Its meaning is unconfirmed.
         """
         return response.error_code
 
 
 class GetPrintCountTask(BaseTask):
-    """Query total print count."""
+    """Query total print count.
+
+    Unconfirmed: a Kodak Step sent no reply to this packet. KodakStepPrinter does
+    not use this task.
+    """
 
     command = CMD_PRINT_READY  # Uses same command byte as PRINT_READY
 
