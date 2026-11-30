@@ -1,7 +1,7 @@
 # Kodak Step Printer Communication Protocol
 
-**Version:** 1.1
-**Date:** 2026-01-19
+**Version:** 1.2
+**Date:** 2026-11-29
 **Status:** Reverse-Engineered from Kodak Step Touch APK (com.kodak.steptouch) and verified with hardware testing
 
 ## Table of Contents
@@ -40,6 +40,10 @@ This document describes the communication protocol used by Kodak Step series pri
 | Profile | Serial Port Profile (SPP) |
 | UUID | `00001101-0000-1000-8000-00805F9B34FB` |
 | Transport | RFCOMM |
+| RFCOMM channel | Look it up with SDP (service class `0x1101`); do not assume channel 1 |
+
+> **Observed on a Kodak Step (v1.2):** The printer lists two RFCOMM services. The Serial Port
+> service is on channel 2; channel 1 is a different service.
 
 ### 2.2 UUID Bytes (for implementation)
 
@@ -97,9 +101,9 @@ ASCII:   ESC * C A
 | Cmd (Byte 6) | Hex  | Name                 | Description                    |
 |--------------|------|----------------------|--------------------------------|
 | 1            | 0x01 | GET_ACCESSORY_INFO   | Initialize/handshake **(also returns battery level in byte 12)** |
-| 13           | 0x0D | GET_PAGE_TYPE        | Query paper type               |
-| 14           | 0x0E | GET_BATTERY_LEVEL    | Query **charging status** (NOT battery %) |
-| 15           | 0x0F | GET_PRINT_COUNT      | Query total prints             |
+| 13           | 0x0D | GET_PAGE_TYPE        | Query paper type (see 4.5 for the reply seen on hardware) |
+| 14           | 0x0E | GET_BATTERY_LEVEL    | Returns a type 0x04 reply (NOT battery %, see 5.4) |
+| 15           | 0x0F | GET_PRINT_COUNT      | Query total prints (see 4.6: unconfirmed) |
 | 16           | 0x10 | GET_AUTO_POWER_OFF   | Query auto power-off setting   |
 | 0            | 0x00 | PRINT_READY          | Prepare for print              |
 
@@ -154,7 +158,7 @@ Data:   1B 2A 43 41 00 02 01 00 00 00 ... (rest zeros)
 
 ---
 
-### 4.4 GET_BATTERY_LEVEL (Charging Status)
+### 4.4 GET_BATTERY_LEVEL
 
 > **IMPORTANT:** This command does NOT return battery percentage. See Section 5.4 for details.
 > To get battery percentage, use GET_ACCESSORY_INFO and read byte 12.
@@ -172,7 +176,7 @@ Data:   1B 2A 43 41 00 00 0E 00 00 ... (rest zeros)
 |--------|-------|-------------|
 | 6 | 0x0E | Command: GET_BATTERY_LEVEL (14) |
 
-**Response:** Returns response type 0x04 (not 0x0E). Byte 8 contains charging status, not battery percentage.
+**Response:** Returns response type 0x04 (not 0x0E). Byte 8 is not battery percentage and is not a reliable charging flag (see Section 5.4).
 
 ---
 
@@ -191,6 +195,11 @@ Data:   1B 2A 43 41 00 00 0D 00 00 ... (rest zeros)
 |--------|-------|-------------|
 | 6 | 0x0D | Command: GET_PAGE_TYPE (13) |
 
+> **Observed on a Kodak Step (v1.2):** The reply is the type 0x04 packet, the same one that answers
+> GET_BATTERY_LEVEL, not a type 0x0D packet:
+> `1B 2A 43 41 01 11 04 00 01 00 ...`. Byte 8 was 0x01 on a printer with paper loaded that then
+> printed normally, so byte 8 of this reply is not an error code.
+
 ---
 
 ### 4.6 GET_PRINT_COUNT
@@ -208,6 +217,10 @@ Data:   1B 2A 43 41 00 00 00 01 00 ... (rest zeros)
 |--------|-------|-------------|
 | 6 | 0x00 | Command |
 | 7 | 0x01 | Flag (distinguishes from PRINT_READY) |
+
+> **Observed on a Kodak Step (v1.2):** The printer sent no reply to this packet within 5 seconds.
+> The summary table in 4.1 lists the command as 0x0F, which this packet does not use; a packet
+> with byte 6 = 0x0F has not been tried. Treat the command as unconfirmed.
 
 ---
 
@@ -264,6 +277,9 @@ For image_size = 50000 bytes (0x00C350):
 ```
 1B 2A 43 41 00 00 00 00 00 C3 50 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 ```
+
+**Response:** A Kodak Step answers with a type 0x04 packet, `1B 2A 43 41 01 11 04 00 00 00 ...`.
+Byte 8 = 0x00 means the printer accepted the job.
 
 ---
 
@@ -349,24 +365,28 @@ ELSE error occurred (see error code table)
 | Byte 6 | Byte 7 | Description |
 |--------|--------|-------------|
 | 0x01 | 0x02 | Accessory info response (contains battery level) |
-| 0x04 | 0x00 | Charging status response (from GET_BATTERY_LEVEL command) |
-| 0x0D | - | Page type response |
+| 0x04 | 0x00 | Reply to GET_BATTERY_LEVEL, GET_PAGE_TYPE and PRINT_READY |
+| 0x0D | - | Page type response (not seen from a Kodak Step, see 4.5) |
 | 0x10 | - | Auto power off response |
 | 0x00 | 0x00 | Upload ready from printer |
-| 0x00 | 0x02 | Upload request from printer |
+| 0x02 | 0x01 | Sent by a Kodak Step about 0.4 s after the last image chunk |
+| 0x00 | 0x02 | Upload request from printer (sent by a Kodak Step about 3 s after the last image chunk) |
 
 ### 5.4 Battery Level and Charging Status
 
 > **CORRECTION (v1.1):** The GET_BATTERY_LEVEL command (0x0E) does NOT return battery percentage.
-> Instead, it returns a response with type 0x04 containing charging status.
+> Instead, it returns a response with type 0x04.
+>
+> **CORRECTION (v1.2):** Byte 8 of that response is not a reliable charging flag. A Kodak Step
+> returned 0x01 on every query while it was unplugged and its battery level was falling.
 
 **To get battery percentage:** Use GET_ACCESSORY_INFO and read **byte 12**.
 
 **GET_BATTERY_LEVEL (0x0E) Response:**
 ```
-1B 2A 43 41 01 11 04 00 CS 00 00 00 ...
+1B 2A 43 41 01 11 04 00 ?? 00 00 00 ...
                   ^^    ^^
-                  |     +-- Byte 8: Charging Status (1=charging, 0=not charging)
+                  |     +-- Byte 8: meaning unconfirmed (0x01 seen on an unplugged printer)
                   +-------- Byte 6: Response type 0x04 (NOT 0x0E)
 ```
 
@@ -382,7 +402,7 @@ ELSE error occurred (see error code table)
 | Field | Location | Description |
 |-------|----------|-------------|
 | Battery Level | GET_ACCESSORY_INFO byte 12 | 0-100% |
-| Charging Status | GET_BATTERY_LEVEL byte 8 | 1=charging, 0=not charging |
+| Charging Status | Not known | GET_BATTERY_LEVEL byte 8 does not report it reliably |
 | MAC Address | GET_ACCESSORY_INFO bytes 15-20 | Printer Bluetooth address |
 
 ### 5.5 Accessory Info Response
@@ -399,8 +419,8 @@ Offset  Value   Description
 7       0x02    Sub-type
 8       Error   Error code (0x00 = success)
 9       0x00    Reserved
-10      ??      Unknown
-11      ??      Unknown
+10      ??      Unknown (see note below)
+11      ??      Unknown (see note below)
 12      BL      Battery level (0-100%)
 13      0x00    Reserved
 14      0x00    Reserved
@@ -415,6 +435,11 @@ Offset  Value   Description
 29-33   0x00    Reserved
 ```
 
+> **Observed on a Kodak Step (v1.2):** Bytes 10-11 read `18 02` before a print and `19 02` after
+> it. They may be a little-endian print counter; this was seen across one print only. Byte 12
+> fell from 56 to 33 over about 90 minutes on battery with one print, which fits a battery
+> percentage.
+
 ---
 
 ## 6. Printing Flow
@@ -428,19 +453,12 @@ Offset  Value   Description
       │                                        │
       │──── GET_ACCESSORY_INFO ───────────────>│
       │<─────────── Response ──────────────────│
-      │      (wait 500ms, verify byte[8]=0)    │
-      │                                        │
-      │──── GET_BATTERY_LEVEL ────────────────>│
-      │<─────────── Response ──────────────────│
-      │      (check battery >= 30%)            │
-      │                                        │
-      │──── GET_PAGE_TYPE ────────────────────>│
-      │<─────────── Response ──────────────────│
-      │      (verify paper loaded)             │
+      │      (verify byte[8]=0, byte[12]>=30,  │
+      │       wait 500ms)                      │
       │                                        │
       │──── PRINT_READY (size, copies) ───────>│
-      │<─────────── Response ──────────────────│
-      │      (check for errors)                │
+      │<─────── Response (type 0x04) ──────────│
+      │      (verify byte[8]=0, wait 100ms)    │
       │                                        │
       │──── Image chunk 1 (4096 bytes) ───────>│
       │      [wait 20ms]                       │
@@ -449,9 +467,14 @@ Offset  Value   Description
       │      ...                               │
       │──── Final chunk (remaining bytes) ────>│
       │                                        │
-      │<─────── Print Complete ────────────────│
+      │<─────── Type 0x02 / 0x01 (~0.4 s) ─────│
+      │<─────── Type 0x00 / 0x02 (~3 s) ───────│
       │                                        │
+      │              (printer prints)          │
 ```
+
+This is the sequence that produced a print on a Kodak Step. The status queries
+(GET_BATTERY_LEVEL, GET_PAGE_TYPE) are not needed, and nothing was sent after the last chunk.
 
 ### 6.2 Step-by-Step Algorithm
 
@@ -466,14 +489,14 @@ Offset  Value   Description
 3. GET BATTERY LEVEL (from accessory info already received)
    battery_level = accessory_response[12]  // Byte 12, NOT byte 8!
    IF battery_level < 30 THEN error "low battery", abort
-   // Note: GET_BATTERY_LEVEL (0x0E) returns charging status, not percentage
+   // Note: GET_BATTERY_LEVEL (0x0E) does not return a percentage (see Section 5.4)
 
-4. SEND GET_PAGE_TYPE packet
+4. (OPTIONAL) SEND GET_PAGE_TYPE packet
    WAIT for response
-   IF error THEN warn "check paper"
+   // Do not read byte 8 of this reply as an error code (see Section 4.5)
    WAIT 100ms
 
-5. PREPARE image data as JPEG (see Image Requirements)
+5. PREPARE image data as JPEG (see Section 6.5)
 
 6. SEND PRINT_READY packet with:
    - image_size in bytes 8-10 (big-endian)
@@ -492,6 +515,7 @@ Offset  Value   Description
        WAIT 20ms
 
 8. DONE - printer will print
+   // The printer sends two more packets (see Section 6.1). No acknowledgement is needed.
 ```
 
 ### 6.3 Retry/Recovery Flow
@@ -518,6 +542,11 @@ IF device_name contains "Slim" OR device_name contains "Snap 2":
 ELSE:
     USE standard packet (byte 5 = 0x00)
 ```
+
+### 6.5 Image Requirements
+
+A 640 x 960 pixel portrait baseline JPEG (34,753 bytes) printed on a Kodak Step and filled the
+whole 2 x 3 inch sheet. Other sizes are untested.
 
 ---
 
@@ -698,5 +727,6 @@ MIN_BATTERY_LEVEL  = 30      (percent)
 
 | Version | Date | Description |
 |---------|------|-------------|
+| 1.2 | 2026-11-29 | Checked against a Kodak Step from macOS, including a full print. Added the RFCOMM channel, the replies seen to GET_PAGE_TYPE, GET_PRINT_COUNT and PRINT_READY, the packets the printer sends after the image, and a verified image size. Corrected the charging flag: byte 8 of the GET_BATTERY_LEVEL reply does not report charging. Reduced the printing flow to the sequence that printed. |
 | 1.1 | 2026-01-19 | Corrected battery level location (byte 12 of GET_ACCESSORY_INFO, not byte 8 of GET_BATTERY_LEVEL). Added charging status documentation. Verified with hardware testing. |
 | 1.0 | 2026-01-18 | Initial protocol specification |
