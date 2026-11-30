@@ -234,7 +234,7 @@ bool KodakStepPrinter::initialize(bool isSlimDevice, uint8_t* rawResponse) {
         protocol.printPacketHex(command, BTP_PACKET_SIZE, debugEnabled);
     }
 
-    if (!sendAndReceive(command, response)) {
+    if (!sendAndReceive(command, response, BTP_CMD_GET_ACCESSORY_INFO)) {
         setError("Failed to get accessory info");
         return false;
     }
@@ -275,10 +275,10 @@ bool KodakStepPrinter::getBatteryLevel(uint8_t* level, uint8_t* rawResponse) {
     uint8_t response[BTP_PACKET_SIZE];
 
     // Battery level is in byte 12 of GET_ACCESSORY_INFO response
-    // Note: GET_BATTERY_LEVEL (0x0E) returns charging status, not battery percentage
+    // Note: GET_BATTERY_LEVEL (0x0E) does not return the battery percentage
     protocol.buildGetAccessoryInfoPacket(command, status.is_slim_device);
 
-    if (!sendAndReceive(command, response)) {
+    if (!sendAndReceive(command, response, BTP_CMD_GET_ACCESSORY_INFO)) {
         setError("Failed to get battery level");
         return false;
     }
@@ -295,68 +295,28 @@ bool KodakStepPrinter::getBatteryLevel(uint8_t* level, uint8_t* rawResponse) {
     return true;
 }
 
-bool KodakStepPrinter::getChargingStatus(bool* isCharging, uint8_t* rawResponse) {
-    if (isCharging == nullptr) {
-        setError("Output parameter 'isCharging' cannot be null");
-        return false;
-    }
-
-    if (!isConnected()) {
-        setError("Not connected to printer");
-        return false;
-    }
-
-    uint8_t command[BTP_PACKET_SIZE];
-    uint8_t response[BTP_PACKET_SIZE];
-
-    // GET_BATTERY_LEVEL (0x0E) returns charging status in byte 8 (1 = charging)
-    protocol.buildGetBatteryLevelPacket(command);
-
-    if (!sendAndReceive(command, response)) {
-        setError("Failed to get charging status");
-        return false;
-    }
-
-    if (rawResponse != nullptr) {
-        memcpy(rawResponse, response, BTP_PACKET_SIZE);
-    }
-
-    // Byte 8 contains charging status: 1 = charging, 0 = not charging
-    *isCharging = (response[8] == 1);
-
-    delay(100);
-    yield();
-    return true;
-}
-
 bool KodakStepPrinter::checkPaperStatus() {
-    if (!isConnected()) {
-        setError("Not connected to printer");
-        return false;
-    }
+    // GET_PAGE_TYPE is not used here: a Kodak Step answers it with 1 in byte 8 while
+    // loaded and ready to print, so that byte is not an error code. Report the error
+    // code of the GET_ACCESSORY_INFO reply instead.
+    uint8_t battery;
+    uint8_t info[BTP_PACKET_SIZE];
 
-    uint8_t command[BTP_PACKET_SIZE];
-    uint8_t response[BTP_PACKET_SIZE];
+    debugPrintln("Checking printer status...");
 
-    protocol.buildGetPageTypePacket(command);
-
-    debugPrintln("Checking paper status...");
-
-    if (!sendAndReceive(command, response)) {
-        setError("Failed to check paper status");
+    if (!getBatteryLevel(&battery, info)) {
         return false;
     }
 
     uint8_t errorCode;
-    if (!protocol.parseResponse(response, &errorCode)) {
+    if (!protocol.parseResponse(info, &errorCode)) {
         setError(protocol.getErrorString(errorCode));
         status.error_code = errorCode;
         return false;
     }
 
-    debugPrintln("Paper status OK");
-    delay(100);
-    yield();
+    status.error_code = BTP_ERR_SUCCESS;
+    debugPrintln("Printer reports no error");
     return true;
 }
 
@@ -438,9 +398,19 @@ bool KodakStepPrinter::printImage(const uint8_t* jpegData, size_t dataSize, uint
         return false;
     }
 
-    // Check battery level
+    // Check battery level and the printer's error code, both from GET_ACCESSORY_INFO.
+    // There is no separate paper query the printer answers reliably; paper and cover
+    // problems are reported in the PRINT_READY reply below.
     uint8_t battery;
-    if (!getBatteryLevel(&battery)) {
+    uint8_t info[BTP_PACKET_SIZE];
+    if (!getBatteryLevel(&battery, info)) {
+        return false;
+    }
+
+    uint8_t errorCode;
+    if (!protocol.parseResponse(info, &errorCode)) {
+        setError(protocol.getErrorString(errorCode));
+        status.error_code = errorCode;
         return false;
     }
 
@@ -449,10 +419,9 @@ bool KodakStepPrinter::printImage(const uint8_t* jpegData, size_t dataSize, uint
         return false;
     }
 
-    // Check paper status
-    if (!checkPaperStatus()) {
-        return false;
-    }
+    // The printer needs 500 ms after GET_ACCESSORY_INFO; getBatteryLevel waited 100 ms
+    delay(BTP_AFTER_INFO_DELAY_MS - 100);
+    yield();
 
     // Send PRINT_READY command
     uint8_t command[BTP_PACKET_SIZE];
@@ -473,7 +442,6 @@ bool KodakStepPrinter::printImage(const uint8_t* jpegData, size_t dataSize, uint
         return false;
     }
 
-    uint8_t errorCode;
     if (!protocol.parseResponse(response, &errorCode)) {
         setError(protocol.getErrorString(errorCode));
         status.error_code = errorCode;
@@ -493,7 +461,38 @@ bool KodakStepPrinter::printImage(const uint8_t* jpegData, size_t dataSize, uint
     debugPrintln("Image transfer complete!");
     debugPrintln("Printer should start printing now...");
 
+    // The printer sends packets of its own after the image. Read them here so the
+    // next command does not take them for its reply.
+    collectAfterImagePackets();
+
     return true;
+}
+
+void KodakStepPrinter::collectAfterImagePackets() {
+    uint8_t packet[BTP_PACKET_SIZE];
+    uint32_t startTime = millis();
+
+    while (millis() - startTime < BTP_AFTER_IMAGE_WAIT_MS) {
+        uint32_t remaining = BTP_AFTER_IMAGE_WAIT_MS - (millis() - startTime);
+        if (!receiveResponse(packet, remaining)) {
+            return;
+        }
+
+        // A Kodak Step sends type 0x02 / 0x01, then 0x00 / 0x02 about 3 s after the image
+        if (packet[6] == 0x00 && packet[7] == 0x02) {
+            return;
+        }
+    }
+}
+
+void KodakStepPrinter::discardPending() {
+    if (btSerial == nullptr) {
+        return;
+    }
+
+    while (btSerial->available()) {
+        btSerial->read();
+    }
 }
 
 bool KodakStepPrinter::transferImageData(const uint8_t* data, size_t size,
@@ -600,12 +599,32 @@ bool KodakStepPrinter::receiveResponse(uint8_t* response, uint32_t timeoutMs) {
     return true;
 }
 
-bool KodakStepPrinter::sendAndReceive(const uint8_t* command, uint8_t* response) {
+bool KodakStepPrinter::sendAndReceive(const uint8_t* command, uint8_t* response, int16_t expectedType) {
+    // Drop anything the printer sent that no command was waiting for
+    discardPending();
+
     if (!sendCommand(command, BTP_PACKET_SIZE)) {
         return false;
     }
 
-    return receiveResponse(response);
+    uint32_t startTime = millis();
+    while (true) {
+        uint32_t elapsed = millis() - startTime;
+        if (elapsed >= BTP_COMMAND_TIMEOUT_MS) {
+            debugPrintln("Response timeout");
+            return false;
+        }
+
+        if (!receiveResponse(response, BTP_COMMAND_TIMEOUT_MS - elapsed)) {
+            return false;
+        }
+
+        if (expectedType < 0 || response[6] == expectedType) {
+            return true;
+        }
+
+        debugPrintln("Skipped a packet that is not the reply");
+    }
 }
 
 KodakStepProtocol::PrinterStatus KodakStepPrinter::getStatus() const {

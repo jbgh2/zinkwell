@@ -60,12 +60,6 @@ void setup() {
     if (printer.getBatteryLevel(&battery)) {
         Serial.printf("Battery: %d%%\n", battery);
     }
-
-    // Check charging status
-    bool charging;
-    if (printer.getChargingStatus(&charging)) {
-        Serial.printf("Charging: %s\n", charging ? "Yes" : "No");
-    }
 }
 
 // Progress callback for UI updates
@@ -104,9 +98,8 @@ void printImage(uint8_t* jpegData, size_t jpegSize) {
 |--------|-------------|
 | `initialize(isSlim)` | Initialize printer protocol (required after connect) |
 | `getBatteryLevel(&level)` | Get battery percentage (0-100) |
-| `getChargingStatus(&charging)` | Get charging status (true/false) |
-| `checkPaperStatus()` | Verify paper is loaded |
-| `getPrintCount(&count)` | Get total print count |
+| `checkPaperStatus()` | Check the error code the printer reports in its handshake reply |
+| `getPrintCount(&count)` | Get total print count (unconfirmed: a Kodak Step did not answer this query) |
 | `getAutoPowerOff(&minutes)` | Get auto power-off setting |
 
 #### Printing
