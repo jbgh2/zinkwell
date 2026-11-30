@@ -44,7 +44,8 @@ public:
     // Printer operations
     bool initialize(bool isSlimDevice = false, uint8_t* rawResponse = nullptr);
     bool getBatteryLevel(uint8_t* level, uint8_t* rawResponse = nullptr);
-    bool getChargingStatus(bool* isCharging, uint8_t* rawResponse = nullptr);
+    // Reports the error code of the GET_ACCESSORY_INFO reply (see the .cpp for why
+    // the GET_PAGE_TYPE query is not used)
     bool checkPaperStatus();
     bool getPrintCount(uint16_t* count);
     bool getAutoPowerOff(uint8_t* minutes);
@@ -71,7 +72,11 @@ private:
     // Communication helpers (skipConnectionCheck for internal use after already checking)
     bool sendCommand(const uint8_t* command, size_t length, bool skipConnectionCheck = false);
     bool receiveResponse(uint8_t* response, uint32_t timeoutMs = BTP_COMMAND_TIMEOUT_MS);
-    bool sendAndReceive(const uint8_t* command, uint8_t* response);
+    // expectedType: byte 6 the reply must carry; other packets are skipped. -1 accepts
+    // the next packet.
+    bool sendAndReceive(const uint8_t* command, uint8_t* response, int16_t expectedType = -1);
+    void discardPending();
+    void collectAfterImagePackets();
 
     // Image transfer
     bool transferImageData(const uint8_t* data, size_t size, KodakProgressCallback progressCallback);

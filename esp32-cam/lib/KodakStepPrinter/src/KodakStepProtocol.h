@@ -8,6 +8,8 @@
 #define BTP_CHUNK_SIZE 4096
 #define BTP_INTER_CHUNK_DELAY_MS 20
 #define BTP_COMMAND_TIMEOUT_MS 5000
+#define BTP_AFTER_INFO_DELAY_MS 500    // wait after GET_ACCESSORY_INFO before the next command
+#define BTP_AFTER_IMAGE_WAIT_MS 5000   // wait for the packets the printer sends after an image
 #define BTP_MIN_BATTERY_LEVEL 30
 #define BTP_MAX_IMAGE_SIZE (2 * 1024 * 1024)  // 2MB max (practical limit for ESP32 with PSRAM)
 

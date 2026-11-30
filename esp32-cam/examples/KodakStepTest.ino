@@ -63,11 +63,11 @@ void setup() {
         Serial.println("%");
     }
 
-    // Check paper
+    // Check for a reported error
     if (printer.checkPaperStatus()) {
-        Serial.println("Paper status: OK");
+        Serial.println("Printer status: no error reported");
     } else {
-        Serial.println("Paper status: Check printer");
+        Serial.println("Printer status: " + String(printer.getLastError()));
     }
 
     Serial.println("\n=== Connection Test Complete ===");

@@ -9,7 +9,7 @@ Complete C++ implementation for printing directly from an ESP32-CAM to Kodak Ste
 - ✅ ESP32-CAM integration with image capture
 - ✅ Support for all Kodak Step printer models
 - ✅ Battery level monitoring
-- ✅ Paper status checking
+- ✅ Printer error checking before printing
 - ✅ Comprehensive error handling
 - ✅ Ready-to-use examples
 
@@ -174,7 +174,7 @@ printer.initialize(false);  // true for Slim devices
 uint8_t battery;
 printer.getBatteryLevel(&battery);
 
-// Check paper status
+// Check the error code the printer reports
 printer.checkPaperStatus();
 
 // Print image (JPEG data)
